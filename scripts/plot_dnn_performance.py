@@ -375,9 +375,16 @@ def format_mass_axis(matplotlib, ax, masses: list[int]) -> None:
     ax.set_xlabel(r"$m_{X}$ [GeV]")
 
 
+def cat_label(cat: str) -> str:
+    """Short category name for plots, e.g. resolved1b_noak8_os_iso -> resolved1b."""
+    for suffix in ("_os_iso", "_noak8", "_first", "_notres2b"):
+        cat = cat.replace(suffix, "")
+    return cat
+
+
 def point_title(spin: int, mass: int, cat: str, ch: str) -> str:
     resonance = "Radion" if spin == 0 else "Graviton"
-    return f"{resonance}, m = {mass} GeV\n{cat}, {CHANNEL_LABELS[ch]}"
+    return f"{resonance}, m = {mass} GeV\n{cat_label(cat)}, {CHANNEL_LABELS[ch]}"
 
 
 def auc_uncertainties(hists: np.ndarray, sumw2: np.ndarray, conf: np.ndarray, n_toys: int = 100) -> dict:
@@ -429,10 +436,7 @@ def style_roc_axis(ax, misid: bool) -> str:
 
 
 def auc_label(res: dict, key: str, name: str) -> str:
-    text = f"{name} (AUC = {res['auc'][key]:.4f}"
-    if "auc_unc" in res:
-        text += f" $\\pm$ {res['auc_unc'][key]:.4f}"
-    return text + ")"
+    return f"{name} (AUC = {res['auc'][key]:.4f})"
 
 
 def plot_roc_comparison(
@@ -454,12 +458,12 @@ def plot_roc_comparison(
     resonance = "Radion" if spin == 0 else "Graviton"
     panels = [
         (
-            f"{inclusive_category}, by channel",
+            cat_label(inclusive_category),
             [((inclusive_category, ch, spin, mass), CHANNEL_LABELS[ch], CHANNEL_STYLES[ch]) for ch in chs],
         ),
         (
-            f"{CHANNEL_LABELS[ALL_CHANNELS]}, by category",
-            [((cat, ALL_CHANNELS, spin, mass), cat, CATEGORY_STYLES.get(cat, {"color": None}))
+            CHANNEL_LABELS[ALL_CHANNELS],
+            [((cat, ALL_CHANNELS, spin, mass), cat_label(cat), CATEGORY_STYLES.get(cat, {"color": None}))
              for cat in categories],
         ),
     ]
@@ -574,7 +578,7 @@ def plot_summary(aucs, uncs, cat, ch, spins, lumi_label, output_dir, fmt, curves
         ax.set_ylabel("AUC")
         ax.grid(alpha=0.3, which="both")
         resonance = "Radion" if spin == 0 else "Graviton"
-        ax.legend(loc="lower right", fontsize="x-small", title=f"{resonance}, {cat}, {CHANNEL_LABELS[ch]}",
+        ax.legend(loc="lower right", fontsize="x-small", title=f"{resonance}, {cat_label(cat)}, {CHANNEL_LABELS[ch]}",
                   title_fontsize="x-small")
         cms_header(hep, ax, lumi_label)
     _save(plt, fig, os.path.join(output_dir, "auc_vs_mass"), f"auc_vs_mass_{cat}_{ch}", fmt)
@@ -590,7 +594,7 @@ def plot_breakdown(aucs, uncs, spins, categories, chs, key, lumi_label, output_d
         series = []
         for cat in categories:
             pts, vals, errs = _collect(aucs, uncs, cat, ALL_CHANNELS, spin, key)
-            series.append((cat, CATEGORY_STYLES.get(cat, {}), pts, vals, errs))
+            series.append((cat_label(cat), CATEGORY_STYLES.get(cat, {}), pts, vals, errs))
         masses = _draw_auc_lines(ax, series)
         if not masses:
             continue
@@ -619,7 +623,7 @@ def plot_breakdown(aucs, uncs, spins, categories, chs, key, lumi_label, output_d
             ax.set_ylabel(f"AUC ({key.replace('_', ' ')})")
             ax.grid(alpha=0.3, which="both")
             ax.legend(loc="lower right", fontsize="x-small",
-                      title=f"{'Radion' if spin == 0 else 'Graviton'}, {cat}", title_fontsize="x-small")
+                      title=f"{'Radion' if spin == 0 else 'Graviton'}, {cat_label(cat)}", title_fontsize="x-small")
             cms_header(hep, ax, lumi_label)
     _save(plt, fig, output_dir, f"auc_breakdown_channels_{key}", fmt)
 
