@@ -588,6 +588,7 @@ METRICS = {
                                          out=np.full(np.shape(p), np.nan), where=np.asarray(1.0 - b) > 0), r"(1$-$AUC$_{perm}$) / (1$-$AUC$_{nom}$)"),
     "loss": (lambda b, p: p - b, r"$\Delta$loss = CE$_{perm}$ $-$ CE$_{nom}$"),
 }
+GRID_COLUMNS = 3
 METRIC_REFERENCE = {"auc": 0.0, "rel_1mauc": 1.0, "loss": 0.0}
 
 
@@ -675,30 +676,41 @@ def plot(args) -> None:
     for metric in args.metrics:
         label = summary["metrics"][metric]
         ref = METRIC_REFERENCE[metric]
-        # bar chart per hypothesis and category
-        for p in summary["points"]:
-            for cat in args.categories:
-                d = p["importance"][metric].get(cat, {})
-                groups = sorted((g for g in groups_all if g in d), key=lambda g: d[g]["value"])
-                if not groups:
+        # bar charts of all hypotheses in one grid per category, ordered by (spin, mass), wrapped into
+        # rows of at most GRID_COLUMNS panels
+        by_point = {(p["spin"], p["mass"]): p for p in summary["points"]}
+        keys = sorted(by_point)
+        ncols = min(GRID_COLUMNS, len(keys))
+        nrows = -(-len(keys) // ncols)
+        for cat in args.categories:
+            ds = {k: p["importance"][metric].get(cat, {}) for k, p in by_point.items()}
+            groups = [g for g in groups_all if any(g in d for d in ds.values())]
+            if not groups:
+                continue
+            # common order in all panels: least important at the bottom (mean over all hypotheses)
+            groups = sorted(groups, key=lambda g: np.nanmean([d[g]["value"] for d in ds.values() if g in d]))
+            y = np.arange(len(groups))
+            fig, axes = plt.subplots(nrows, ncols, figsize=(8 * ncols + 3, 10 * nrows), sharey=True, squeeze=False)
+            for i, ax in enumerate(axes.flat):
+                d = ds.get(keys[i], {}) if i < len(keys) else {}
+                if not d:
+                    ax.set_visible(False)
                     continue
-                fig, ax = plt.subplots(figsize=(11, 10))
-                y = np.arange(len(groups))
-                vals = np.array([d[g]["value"] for g in groups])
-                ax.barh(y, vals - ref, left=ref, xerr=[d[g]["unc"] for g in groups], color="#3f90da",
+                spin, mass = keys[i]
+                vals = np.array([d[g]["value"] if g in d else np.nan for g in groups])
+                errs = np.array([d[g]["unc"] if g in d else 0.0 for g in groups])
+                ax.barh(y, vals - ref, left=ref, xerr=errs, color="#3f90da",
                         error_kw=dict(ecolor="black", capsize=3))
-                ax.set_yticks(y, groups, fontsize=18)
                 ax.axvline(ref, color="black", lw=1)
-                ax.set_xlabel(label)
+                ax.set_yticks(y, groups, fontsize=18)
+                ax.set_xlabel(label, fontsize=20)
                 if metric == "rel_1mauc":
                     ax.set_xscale("log")
-                b = p["baseline"][cat]
-                ax.text(0.97, 0.03,
-                        f"{SPIN_NAMES[p['spin']]}, $m_X$ = {p['mass']} GeV\n{CATEGORY_LABELS.get(cat, cat)}, "
-                        f"AUC = {b['auc']:.4f}",
+                b = by_point[(spin, mass)]["baseline"][cat]
+                ax.text(0.97, 0.03, f"{SPIN_NAMES[spin]}, $m_X$ = {mass} GeV\nAUC = {b['auc']:.4f}",
                         transform=ax.transAxes, ha="right", va="bottom", fontsize=18)
                 cms_header(hep, ax, lumi_label)
-                _save(plt, fig, plot_dir, f"importance_{metric}_s{p['spin']}_m{p['mass']}_{cat}", args.format)
+            _save(plt, fig, plot_dir, f"importance_{metric}_grid_{cat}", args.format)
 
         # heatmap group x mass per spin and category
         for spin in sorted({p["spin"] for p in summary["points"]}):
@@ -778,7 +790,7 @@ def main() -> None:
     p = sub.add_parser("plot")
     p.add_argument("--output-directory", default=os.path.join(os.environ["TN_DATA_DIR"], "feature_importance"))
     p.add_argument("--categories", nargs="+", default=DEFAULT_CATEGORIES)
-    p.add_argument("--metrics", nargs="+", default=list(METRICS), choices=list(METRICS))
+    p.add_argument("--metrics", nargs="+", default=["rel_1mauc", "loss"], choices=list(METRICS))
     p.add_argument("--exclude-groups", nargs="+", default=None, help="groups to leave out of the plots")
     p.add_argument("--from-plot-data", action="store_true",
                    help="only redraw from plot_data.json, without re-reading the per-point results")
