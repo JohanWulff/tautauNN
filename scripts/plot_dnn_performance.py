@@ -62,8 +62,8 @@ OVR_CURVES = ["HH_vs_rest", "TT_vs_rest", "DY_vs_rest"]
 ALL_CURVES = HH_CURVES + OVR_CURVES
 CURVE_STYLES = {
     "HH_vs_bkg": dict(color="#3f90da", ls="-"),
-    "HH_vs_TT": dict(color="#ffa90e", ls="--"),
-    "HH_vs_DY": dict(color="#bd1f01", ls=":"),
+    "HH_vs_TT": dict(color="#ffa90e", ls="-"),
+    "HH_vs_DY": dict(color="#bd1f01", ls="-"),
     "HH_vs_rest": dict(color="#94a4a2", ls="-"),
     "TT_vs_rest": dict(color="#832db6", ls="-"),
     "DY_vs_rest": dict(color="#a96b59", ls="-"),
@@ -74,15 +74,15 @@ ALL_CHANNELS = "all"
 CHANNEL_LABELS = {"mutau": r"$\mu\tau_h$", "etau": r"$e\tau_h$", "tautau": r"$\tau_h\tau_h$", "all": "all channels"}
 CATEGORY_STYLES = {
     "baseline_os_iso": dict(color="black", ls="-"),
-    "resolved1b_noak8_os_iso": dict(color="#3f90da", ls="--"),
-    "resolved2b_first_os_iso": dict(color="#bd1f01", ls="-."),
-    "boosted_notres2b_os_iso": dict(color="#ffa90e", ls=":"),
+    "resolved1b_noak8_os_iso": dict(color="#3f90da", ls="-"),
+    "resolved2b_first_os_iso": dict(color="#bd1f01", ls="-"),
+    "boosted_notres2b_os_iso": dict(color="#ffa90e", ls="-"),
 }
 CHANNEL_STYLES = {
     "all": dict(color="black", ls="-"),
-    "mutau": dict(color="#3f90da", ls="--"),
-    "etau": dict(color="#bd1f01", ls="-."),
-    "tautau": dict(color="#832db6", ls=":"),
+    "mutau": dict(color="#3f90da", ls="-"),
+    "etau": dict(color="#bd1f01", ls="-"),
+    "tautau": dict(color="#832db6", ls="-"),
 }
 MASS_TICKS = (250, 300, 400, 500, 700, 1000, 1500, 2000, 3000)
 # order of the per-point arrays returned by process_file
@@ -529,7 +529,6 @@ def plot_point(
         ax.minorticks_off()
         fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Fraction of true class")
         cms_header(hep, ax, lumi_label)
-        ax.set_title(title.replace("\n", ", "), fontsize="x-small", pad=40)
         fig.tight_layout()
         for ext in fmt:
             fig.savefig(os.path.join(output_dir, "confusion", f"confusion_{stem}.{ext}"), bbox_inches="tight")
@@ -696,6 +695,10 @@ def evaluate_all(hists: dict, sumw2: dict | None, confs: dict, n_toys: int) -> d
         if np.any(hists[key].sum(axis=(1, 2)) <= 0):
             continue
         res = evaluate_point(hists[key], confs[key], sumw2[key] if sumw2 is not None else None)
+        if sumw2 is not None:
+            # effective number of signal events, (sum w)^2 / sum w^2, to flag points without statistics
+            w, w2 = hists[key][0, 0].sum(), sumw2[key][0, 0].sum()
+            res["n_eff_signal"] = float(w**2 / w2) if w2 > 0 else 0.0
         if sumw2 is not None and n_toys > 0:
             res["auc_unc"] = auc_uncertainties(hists[key], sumw2[key], confs[key], n_toys)
         results[key] = res
@@ -781,14 +784,21 @@ def make_plots(
     plots: list[str],
     point_channels: list[str],
     breakdown_curves: list[str],
+    min_signal_neff: float = 0.0,
 ) -> None:
     for sub in ("roc", "confusion"):
         if sub in plots:
             os.makedirs(os.path.join(output_directory, sub), exist_ok=True)
     os.makedirs(os.path.join(output_directory, "auc_vs_mass"), exist_ok=True)
 
-    aucs = {k: r["auc"] for k, r in results.items()}
-    uncs = {k: r["auc_unc"] for k, r in results.items()} if all("auc_unc" in r for r in results.values()) else None
+    # points with too few effective signal events are left out of the AUC vs mass, breakdown and comparison plots
+    # (per-point roc / confusion plots are still made, summary.json flags them)
+    low_stats = {k for k, r in results.items() if r.get("n_eff_signal", np.inf) < min_signal_neff}
+    shown = {k: r for k, r in results.items() if k not in low_stats}
+    if low_stats:
+        print(f"hiding {len(low_stats)} points with signal N_eff < {min_signal_neff:g} in AUC vs mass / comparison plots")
+    aucs = {k: r["auc"] for k, r in shown.items()}
+    uncs = {k: r["auc_unc"] for k, r in shown.items()} if all("auc_unc" in r for r in shown.values()) else None
     cats = [c for c in DEFAULT_CATEGORIES if any(k[0] == c for k in results)]
     cats += sorted({k[0] for k in results} - set(cats))
     chs = [c for c in [ALL_CHANNELS] + CHANNELS if any(k[1] == c for k in results)]
@@ -813,7 +823,7 @@ def make_plots(
         points = sorted({(s, m) for _, _, s, m in results})
         for key in breakdown_curves:
             for spin, mass in tqdm(points, desc=f"roc comparison {key}"):
-                plot_roc_comparison(results, spin, mass, key, cats, chs, lumi_label, output_directory, formats)
+                plot_roc_comparison(shown, spin, mass, key, cats, chs, lumi_label, output_directory, formats)
 
     summary = {}
     for (cat, ch, spin, mass), res in sorted(results.items()):
@@ -824,6 +834,9 @@ def make_plots(
         }
         if "auc_unc" in res:
             entry["auc_mc_stat_unc"] = res["auc_unc"]
+        if "n_eff_signal" in res:
+            entry["n_eff_signal"] = res["n_eff_signal"]
+            entry["low_stats"] = (cat, ch, spin, mass) in low_stats
         summary.setdefault(cat, {}).setdefault(ch, {}).setdefault(f"spin{spin}", {})[str(mass)] = entry
     with open(os.path.join(output_directory, "summary.json"), "w") as f:
         json.dump({"classes": CLASS_NAMES, "years": list(years), "results": summary}, f, indent=2)
@@ -840,12 +853,13 @@ def main(
     n_bins: int = 4000,
     cache_directory: str | None = None,
     n_parallel: int = 8,
-    formats: list[str] = ("pdf", "png"),
+    formats: list[str] = ("pdf",),
     curves: list[str] = tuple(HH_CURVES),
     plots: list[str] = tuple(PLOT_TYPES),
     point_channels: list[str] = (ALL_CHANNELS,),
     breakdown_curves: list[str] = ("HH_vs_bkg",),
     n_toys: int = 100,
+    min_signal_neff: float = 100.0,
     negative_weights: str = "keep",
     from_plot_data: str | None = None,
 ) -> None:
@@ -875,7 +889,7 @@ def main(
 
     make_plots(
         results, output_directory, make_lumi_label(list(years)), list(years), list(formats), list(curves),
-        list(plots), list(point_channels), list(breakdown_curves),
+        list(plots), list(point_channels), list(breakdown_curves), min_signal_neff,
     )
     print(f"wrote plots and summary.json to {output_directory}" + ("" if from_plot_data else " (+ plot_data.npz)"))
 
@@ -895,7 +909,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache-directory", default=None,
                         help="default: $TN_DATA_DIR/dnn_performance_cache")
     parser.add_argument("--n-parallel", type=int, default=8)
-    parser.add_argument("--formats", nargs="+", default=["pdf", "png"])
+    parser.add_argument("--formats", nargs="+", default=["pdf"])
     parser.add_argument("--curves", nargs="+", default=HH_CURVES, choices=ALL_CURVES,
                         help="curves to draw in the ROC and AUC-vs-mass plots (default: the HH score curves, one-vs-rest curves are still computed and stored)")
     parser.add_argument("--plots", nargs="+", default=PLOT_TYPES, choices=PLOT_TYPES,
@@ -904,6 +918,9 @@ if __name__ == "__main__":
                         help="channels for which per-point ROC / confusion plots are made (default: all)")
     parser.add_argument("--breakdown-curves", nargs="+", default=["HH_vs_bkg"], choices=ALL_CURVES,
                         help="curves shown in the category / channel breakdown and ROC comparison plots")
+    parser.add_argument("--min-signal-neff", type=float, default=100.0,
+                        help="leave points with fewer effective signal events out of the AUC vs mass, breakdown and "
+                        "comparison plots (0 to show all)")
     parser.add_argument("--n-toys", type=int, default=100,
                         help="toys for the MC stat. uncertainty of the AUCs, 0 to disable")
     parser.add_argument("--negative-weights", default="keep", choices=NEG_WEIGHT_MODES,
